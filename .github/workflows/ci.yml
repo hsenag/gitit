@@ -10,3 +10,95 @@ on:
 jobs:
   ci:
     uses: jgm/workflows/.github/workflows/haskell-ci.yml@main
+
+  # Browser tests for the JavaScript UI (see tests/ui). These need Node and
+  # a browser, so they run here rather than under `cabal test`.
+  #
+  # The GHC resolution, build plan and cabal store cache key mirror the
+  # GHC 9.12 entry of the reusable workflow above, so that this job can
+  # restore the store that job saves rather than rebuilding pandoc.
+  ui:
+    runs-on: ubuntu-latest
+    env:
+      GHC_SERIES: '9.12'
+      CABALOPTS: '--enable-tests --disable-optimization -fexecutable --ghc-option=-Werror'
+
+    steps:
+    - uses: actions/checkout@v7
+
+    - name: Resolve GHC version
+      id:   ghc
+      shell: bash
+      run: |
+          version=$(ghcup list -t ghc -c available -r | awk -v prefix="$GHC_SERIES." 'index($2, prefix) == 1 { print $2 }' | sort -V | tail -1)
+          test -n "$version"
+          dir="$(ghcup whereis basedir)/ghc/$version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "dir=$dir" >> "$GITHUB_OUTPUT"
+          echo "preinstalled=$(test -d "$dir" && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "os=$(. /etc/os-release && echo "$ID-$VERSION_ID")" >> "$GITHUB_OUTPUT"
+
+    - name: Cache GHC installation
+      if:   steps.ghc.outputs.preinstalled != 'true'
+      uses: actions/cache@v6
+      with:
+        path: |
+          ${{ steps.ghc.outputs.dir }}
+        key: ${{ steps.ghc.outputs.os }}-ghc-install-${{ secrets.CACHE_VERSION }}-${{ steps.ghc.outputs.version }}
+
+    - name: Install cabal/ghc
+      run: |
+        ghcup install ghc ${{ steps.ghc.outputs.version }}
+        ghcup set ghc ${{ steps.ghc.outputs.version }}
+        ghcup install cabal --set latest
+
+    - name: Update cabal and get store path
+      id:   cabal-store
+      shell: bash
+      run: |
+          cabal update -z
+          echo "dir=$(cabal path -z --store-dir)" >> "$GITHUB_OUTPUT"
+
+    - name: Compute build plan
+      run: |
+          cabal build $CABALOPTS --dry-run all
+
+    - name: Cache cabal global package db
+      uses: actions/cache@v6
+      with:
+        path: |
+          ${{ steps.cabal-store.outputs.dir }}
+        key: ${{ runner.os }}-ghc-${{ env.GHC_SERIES }}-cabal-${{ secrets.CACHE_VERSION }}-${{ hashFiles('dist-newstyle/cache/plan.json') }}
+        restore-keys: |
+          ${{ runner.os }}-ghc-${{ env.GHC_SERIES }}-cabal-${{ secrets.CACHE_VERSION }}-
+
+    - name: Build gitit
+      run: |
+          # Build everything, as the reusable workflow does, so that a
+          # store saved by this job is complete for that job too.
+          cabal build $CABALOPTS all
+          echo "GITIT=$(cabal list-bin $CABALOPTS exe:gitit)" >> "$GITHUB_ENV"
+
+    - uses: actions/setup-node@v7
+      with:
+        node-version: 22
+        cache: npm
+        cache-dependency-path: tests/ui/package-lock.json
+
+    - name: Install Playwright
+      working-directory: tests/ui
+      run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+    - name: Run UI tests
+      working-directory: tests/ui
+      run: npm test
+
+    - name: Upload Playwright traces
+      if:   failure()
+      uses: actions/upload-artifact@v7
+      with:
+        name: playwright-traces
+        path: tests/ui/test-results
+        if-no-files-found: ignore
