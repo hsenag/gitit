@@ -584,6 +584,35 @@ By importing the module `Network.Gitit`, you can include a gitit wiki
 (or several of them) in another happstack application. There are some
 simple examples in the haddock documentation for `Network.Gitit`.
 
+Running the UI tests
+====================
+
+The directory `tests/ui` contains browser tests for gitit's
+JavaScript, written with [Playwright]. They start a throwaway gitit
+instance on a freshly seeded wiki (under `tests/ui/.wiki`) and drive it
+with Chromium. The wiki serves templates and static files from your
+checkout, so the tests exercise the JavaScript in `data/static/js`.
+
+You will need `git`, a POSIX shell, and [Node.js]. Build gitit first,
+then install the test dependencies and run the tests:
+
+    cabal build -fexecutable exe:gitit
+    cd tests/ui
+    npm ci
+    npx playwright install chromium
+    npm test
+
+The tests use the binary reported by `cabal list-bin -fexecutable
+exe:gitit`. To test a different binary, set the `GITIT` environment
+variable to its path. The server listens on port 5099; set
+`GITIT_TEST_PORT` to change this. To use an installed Google Chrome
+instead of Playwright's Chromium, set `PLAYWRIGHT_CHANNEL=chrome`.
+
+The tests are not run by `cabal test`. They run as a separate job in CI.
+
+[Playwright]: https://playwright.dev/
+[Node.js]: https://nodejs.org/
+
 Reporting bugs
 ==============
 
